@@ -1,0 +1,69 @@
+# {{ ansible_managed }}
+# Reference: MACH_ERS-2.1.1-IBH, chapters 8 and 9.1
+spring:
+  security:
+    # Credentials for the detailed health check
+    user:
+      name: {{ ers_health_user | to_json }}
+      password: {{ vault_ers_health_password | to_json }}
+
+management:
+  endpoints:
+    access:
+      default: none
+  endpoint:
+    health:
+      access: unrestricted
+      probes:
+        enabled: false
+      show-details: when-authorized
+
+ers:
+  outgoing-invoice-enabled: true
+  ssl:
+    enabled: true
+{% if ers_keystore_src %}
+    # mTLS only
+    key-store: file:${catalina.base}/mach/ers/ers-keystore.p12
+    key-store-password: {{ vault_ers_keystore_password | to_json }}
+    key-password: {{ vault_ers_key_password | to_json }}
+{% endif %}
+    trust-store: file:${catalina.base}/mach/ers/ers-truststore.p12
+    trust-store-password: {{ vault_ers_truststore_password | to_json }}
+  process-engine:
+    username: {{ ers_pe_username | to_json }}
+    password: {{ vault_ers_pe_password | to_json }}
+    url: {{ ers_pe_url | to_json }}
+    max-tasks: 1
+    response-timeout: 2500
+    polling-interval: 300
+    lock-duration: 2500
+    task-assignee: {{ ers_pe_task_assignee | to_json }}
+  machweb:
+    username: {{ ers_machweb_username | to_json }}
+    password: {{ vault_ers_machweb_password | to_json }}
+    database: {{ ers_machweb_database | to_json }}
+    login-tenant: {{ ers_machweb_login_tenant | to_json }}
+    branch: {{ ers_machweb_branch | to_json }}
+    # null = process invoices of all tenants
+    invoice-tenant: {{ ers_machweb_invoice_tenant | to_json }}
+    url-eausgangsrechnungservice: {{ (ers_machweb_base_url ~ '/MACHWeb/webservices/eausgangsrechnungservice-v3') | to_json }}
+    url-dokumentservice: {{ (ers_machweb_base_url ~ '/MACHWeb/webservices/dokumentservice-v1') | to_json }}
+    document-reading-group: {{ ers_machweb_doc_read_group | to_json }}
+    document-writing-group: {{ ers_machweb_doc_write_group | to_json }}
+    document-deleting-group: {{ ers_machweb_doc_delete_group | to_json }}
+    mach-web-connection-retries: 10000
+    mach-web-connection-retry-interval: 60
+  bis:
+    username: {{ ers_bis_username | to_json }}
+    password: {{ vault_ers_bis_password | to_json }}
+    mft-url: {{ (ers_bis_base_url ~ '/ws/MFTServiceServicePort') | to_json }}
+    b2b-url: {{ (ers_bis_base_url ~ '/ws/B2BServicePort') | to_json }}
+    # true = PRODUCTION, false = TEST
+    prod-mode-enabled: {{ ers_bis_prod_mode | bool | to_json }}
+    bis-connection-retries: 10000
+    bis-connection-retry-interval: 60
+  test-mode:
+    test-mode-enabled: {{ ers_test_mode | bool | to_json }}
+    test-receiver-mail: {{ ers_test_receiver_mail | to_json }}
+    test-receiver-peppol-id: {{ ers_test_receiver_peppol_id | to_json }}
