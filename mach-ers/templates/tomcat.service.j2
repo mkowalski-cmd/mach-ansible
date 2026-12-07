@@ -1,0 +1,24 @@
+# {{ ansible_managed }}
+# Used only without the MACH extension package
+[Unit]
+Description=Apache Tomcat ({{ tomcat_service_name }})
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ tomcat_user }}
+Group={{ tomcat_user }}
+UMask=0027
+Environment="JAVA_HOME={{ java_home }}"
+Environment="CATALINA_HOME={{ catalina_home }}"
+Environment="CATALINA_BASE={{ catalina_base }}"
+Environment="CATALINA_OPTS=-Djava.awt.headless=true"
+ExecStart={{ catalina_home }}/bin/catalina.sh run
+# JVM exits with 143 on SIGTERM
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

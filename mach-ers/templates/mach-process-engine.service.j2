@@ -1,0 +1,22 @@
+# {{ ansible_managed }}
+[Unit]
+Description=MACH Process Engine (CIB seven Run)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ pe_user }}
+Group={{ pe_user }}
+WorkingDirectory={{ pe_home }}
+Environment="JAVA_HOME={{ java_home }}"
+# Restrict (EC)DH groups (PE IBH ch. 2.6.4)
+Environment="JAVA_OPTS=-Djdk.tls.namedGroups=secp256r1,secp384r1,secp521r1,brainpoolP256r1,brainpoolP384r1,brainpoolP512r1,ffdhe3072,ffdhe4096 -Djdk.tls.ephemeralDHKeySize=3072"
+ExecStart={{ pe_home }}/start.sh --production
+# JVM exits with 143 on SIGTERM
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

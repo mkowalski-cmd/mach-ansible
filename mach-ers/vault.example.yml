@@ -1,9 +1,8 @@
-# Copy to group_vars/mach_ers/vault.yml, fill in, then: ansible-vault encrypt group_vars/mach_ers/vault.yml
-vault_tomcat_keystore_password: CHANGE_ME
+# Copy to group_vars/all/vault.yml, fill in, then: ansible-vault encrypt group_vars/all/vault.yml
+# PE admin password: >= 10 chars, upper, lower, digit, special char, must not contain the user id
+vault_pe_admin_password: CHANGE_ME
+vault_pe_db_password: CHANGE_ME
 vault_ers_health_password: CHANGE_ME
-vault_ers_truststore_password: CHANGE_ME
-vault_ers_keystore_password: ""   # mTLS only
-vault_ers_key_password: ""        # mTLS only
-vault_ers_pe_password: CHANGE_ME
+vault_ers_pe_password: "{{ vault_pe_admin_password }}"
 vault_ers_machweb_password: CHANGE_ME
 vault_ers_bis_password: CHANGE_ME

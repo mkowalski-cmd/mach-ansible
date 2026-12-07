@@ -1,40 +1,47 @@
-# MACH ERS 2.1.1 – Ansible installation
+# MACH ERS – Ansible installation
 
-Installs Apache Tomcat with the MACH extension package and deploys MACH E-Rechnung Service (ERS) 2.1.1.
-Reference: `MACH_ERS-2.1.1-IBH.pdf`.
+Installs MACH Process Engine (CIB seven Run) and MACH E-Rechnung Service (ERS) on Apache Tomcat with the MACH extension package.
+References: `MACH_ERS-*-IBH.pdf`, `MACH-Process-Engine-*-IBH.pdf` (in the vendor directories).
+
+All services use plain HTTP; no key- or truststores are deployed.
 
 ## Requirements
 
-- Target: RHEL 9 (systemd ≥ 240; RHEL 8 is not supported)
+- Target: RHEL 9 (systemd ≥ 240)
 - Control node: Ansible with `ansible.builtin` only
-- MACH Process Engine, meinERP web services and BIS reachable from the target
+- Process Engine database created by the DBA (PE IBH ch. 2.5.1, scripts in `configuration/sql/create`)
+- meinERP web services and BIS reachable from the ERS host
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
 | `install-mach-ers.yml` | Playbook |
-| `inventory.ini` | Example inventory (group `mach_ers`) |
-| `group_vars/mach_ers/vars.yml` | Non-secret settings |
-| `group_vars/mach_ers/vault.yml` | Secrets (create from `vault.example.yml`) |
-| `templates/er-service.yml.j2` | ERS configuration template |
-| `mach_base/` | Delivered ERS package (WAR, context descriptor, configs) |
-| `files/` | Archives and keystores you provide (see below) |
+| `inventory.ini` | Hosts: groups `process_engine` and `mach_ers` (may be the same host) |
+| `group_vars/all/vars.yml` | Settings |
+| `group_vars/all/vault.yml` | Secrets (create from `vault.example.yml`) |
+| `templates/` | `er-service.yml`, PE `production.yml`, systemd units |
+| `<any>/` | Vendor packages: ERS (`mach_base/…`) and Process Engine (`cibseven-bpm-run*.zip`) |
+| `files/` | User-provided files (see below) |
+
+Vendor packages are found by file name anywhere below the playbook directory, so their directory names don't matter. Each must exist exactly once.
 
 ## Preparation
 
-1. Place in `files/` (or adjust paths in `vars.yml`):
-   - `apache-tomcat-11.0.x.tar.gz`
-   - `apache-tomcat-<version>.<build>-MACH_Erweiterung.zip`
-   - `keystore.p12` – HTTPS connector keystore
-   - `ers-truststore.p12` – certificates of Process Engine, meinERP, BIS
-   - `ers-keystore.p12` – only if a remote side requires mTLS (set `ers_keystore_src`)
-2. Edit `group_vars/mach_ers/vars.yml`: replace all `*.example` hosts, users, tenant and group values.
+1. Provide files:
+
+   | Directory | File |
+   | --- | --- |
+   | `files/tomcat/` | `apache-tomcat-11.0.x.tar.gz` |
+   | `files/mach-extension/` | `apache-tomcat-<version>.<build>-MACH_Erweiterung.zip` (optional, recommended) |
+   | `files/jdbc/` | JDBC driver(s) for the PE database (`*.jar`) |
+
+2. Edit `group_vars/all/vars.yml`: database URL/driver/user, meinERP and BIS URLs, users, tenant and group values.
 3. Create and encrypt secrets:
    ```sh
-   cp vault.example.yml group_vars/mach_ers/vault.yml
-   vi group_vars/mach_ers/vault.yml
-   ansible-vault encrypt group_vars/mach_ers/vault.yml
+   cp vault.example.yml group_vars/all/vault.yml
+   vi group_vars/all/vault.yml
+   ansible-vault encrypt group_vars/all/vault.yml
    ```
 4. Add target hosts to `inventory.ini`.
 
@@ -44,33 +51,48 @@ Reference: `MACH_ERS-2.1.1-IBH.pdf`.
 ansible-playbook -i inventory.ini install-mach-ers.yml --ask-vault-pass
 ```
 
-Run a single part with `--tags tomcat` or `--tags ers`.
-
-| Tag | Does (IBH chapter) |
+| Tag | Does |
 | --- | --- |
-| `tomcat` | JDK 21, `de_DE.UTF-8` locale, `tomcat` user, Tomcat + MACH extension, `mach-tomcat.env`, HTTPS keystore, systemd service (ch. 3–4) |
-| `ers` | WAR, `mach-ers.xml`, `er-service.yml`, mappings, logback, truststore/keystore (ch. 7.5, 8) |
+| `pe` | JDK 21, locale, `machpe` user, CIB seven Run in `/opt/mach/process-engine/cibseven-bpm-run`, JDBC driver, `production.yml`, systemd service `mach-process-engine` |
+| `tomcat` | JDK 21, locale, `tomcat` user, Tomcat in `/opt/tomcat`, CATALINA_BASE `/opt/mach_base`, systemd service `mach-tomcat` |
+| `ers` | WAR, `mach-ers.xml`, `er-service.yml`, mappings, logback |
 
-Both tags start the service and run the health check at the end.
+File discovery always runs first and fails if a required file is missing or ambiguous.
+
+### MACH extension package (optional)
+
+| Extension zip | CATALINA_BASE setup |
+| --- | --- |
+| present | MACH extension: hardened `server.xml`, `mach-tomcat.env`, service via `mach-service.sh` (ERS IBH ch. 4) |
+| absent | Stock Tomcat `conf/` copied to CATALINA_BASE, HTTP port set, shutdown port disabled, own systemd unit (`templates/tomcat.service.j2`) |
+
+Without the extension the MACH hardening (ERS IBH ch. 5.3.7: hidden server info, no stack traces, `autoDeploy=false`, ...) is **not** applied. Use it for production.
+To switch later, remove CATALINA_BASE and the `mach-tomcat` unit, then re-run with `--tags tomcat,ers`.
+
+## Ports
+
+| Service | Port | URL |
+| --- | --- | --- |
+| Process Engine | 8090 | `http://<host>:8090/webapp/` |
+| Tomcat / ERS | 8080 | `http://<host>:8080/mach-ers/actuator/health` |
 
 ## Verification
 
-The playbook polls `https://<fqdn>:8443/mach-ers/actuator/health` and fails unless the status is `UP` (HTTP 200).
-HTTP 503 means ERS is running but a connected system is unreachable or rejects the login – the failure message shows the details.
-
-Manual check:
+The playbook waits for the PE port and then polls the ERS health check; it fails unless the status is `UP` (HTTP 200).
+HTTP 503 means ERS runs but a connected system (PE, meinERP, BIS) is unreachable or rejects the login.
 
 ```sh
-systemctl status mach-tomcat
-curl -u <user> https://<host>:8443/mach-ers/actuator/health
+systemctl status mach-process-engine mach-tomcat
+curl -u <user> http://localhost:8080/mach-ers/actuator/health
 ```
 
-Logs: `/opt/mach_base/logs/er-service.log`, `catalina.<date>.log`, `journalctl -t mach-tomcat`.
+Logs: `/opt/mach/process-engine/cibseven-bpm-run/logs/cibseven-run.log`, `/opt/mach_base/logs/er-service.log`, `journalctl -u <service>`.
 
 ## Notes
 
-- Re-runs are idempotent; Tomcat and the extension package are unpacked only once.
-- Config changes trigger a Tomcat restart.
-- `mach-tomcat.env` and `er-service.yml` contain plaintext passwords (required by MACH); they are `root:tomcat 0640`.
-- Not covered: firewall rules (port 8443), Process Engine setup (history level, users), enabling meinERP web services.
-- Update to a newer ERS version: follow IBH ch. 9.2 (replace WAR, adjust `docBase`, remove old WAR).
+- ERS connects to the PE with the PE admin user (`pe_admin_user`) by default; it has all required authorizations.
+- Not automated (do in the CIB seven UI, ERS IBH ch. 7.3.2): global READ authorization for `*` and a business user for error tasks (`ers_pe_task_assignee`).
+- HTTPS targets (meinERP, BIS) are verified against the JVM default truststore.
+- Plain HTTP transmits credentials unencrypted; restrict access to trusted networks or put a TLS-terminating proxy in front (then set `pe_secure_cookie: true`).
+- `production.yml`, `er-service.yml` and `mach-tomcat.env` contain plaintext passwords; they are readable only by root and the service account.
+- Re-runs are idempotent; archives are unpacked only once.

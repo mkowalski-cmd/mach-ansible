@@ -1,0 +1,72 @@
+# Non-secret settings. Secrets live in vault.yml (see vault.example.yml).
+
+# --- Sources, searched recursively on the control node ---
+# Vendor packages may sit in any subdirectory; user files go to files/<subdir>.
+# Exactly one match is required; "multiple" allows more, "optional" allows none.
+sources:
+  - {name: ers_war, path: "{{ playbook_dir }}", pattern: er-service-*.war}
+  - {name: ers_context, path: "{{ playbook_dir }}", pattern: mach-ers.xml}
+  - {name: pe_archive, path: "{{ playbook_dir }}", pattern: cibseven-bpm-run*.zip}
+  - {name: tomcat_archive, path: "{{ playbook_dir }}/files/tomcat", pattern: apache-tomcat-*.tar.gz}
+  - {name: mach_extension_archive, path: "{{ playbook_dir }}/files/mach-extension", pattern: "*MACH_Erweiterung*.zip", optional: true}
+  - {name: jdbc_drivers, path: "{{ playbook_dir }}/files/jdbc", pattern: "*.jar", multiple: true}
+
+# Resolved by the first play
+mach_sources: "{{ hostvars['localhost'].found_sources }}"
+ers_war: "{{ mach_sources.ers_war[0] }}"
+ers_src_dir: "{{ ers_war | dirname }}"
+ers_context: "{{ mach_sources.ers_context[0] }}"
+pe_archive: "{{ mach_sources.pe_archive[0] }}"
+tomcat_archive: "{{ mach_sources.tomcat_archive[0] }}"
+mach_extension_archive: "{{ mach_sources.mach_extension_archive | first | default('') }}"
+# Without the extension, a stock CATALINA_BASE (no MACH hardening) is set up
+use_mach_extension: "{{ mach_extension_archive | length > 0 }}"
+jdbc_drivers: "{{ mach_sources.jdbc_drivers }}"
+
+# --- Common ---
+java_package: java-21-openjdk-headless
+java_home: /usr/lib/jvm/jre-21-openjdk
+
+# --- MACH Process Engine (PE IBH ch. 2-3) ---
+pe_user: machpe
+pe_home: /opt/mach/process-engine/cibseven-bpm-run
+pe_service_name: mach-process-engine
+pe_port: 8090                                   # differs from Tomcat when on the same host
+pe_host: "{{ groups['process_engine'][0] }}"
+pe_admin_user: ersadmin                         # technical user, no "-" allowed (ch. 2.7)
+pe_db_url: jdbc:mariadb://db.example:3306/processengine?sessionVariables=transaction_isolation='READ-COMMITTED'
+pe_db_driver: org.mariadb.jdbc.Driver
+pe_db_user: processengine
+pe_secure_cookie: false                         # true only if clients reach the webapp via HTTPS
+
+# --- Tomcat (ERS IBH ch. 3-5) ---
+tomcat_user: tomcat
+catalina_home: /opt/tomcat
+catalina_base: /opt/mach_base
+tomcat_service_name: mach-tomcat
+tomcat_port: 8080
+
+# --- MACH ERS (ERS IBH ch. 8) ---
+ers_health_user: health
+
+ers_pe_url: "http://{{ pe_host }}:{{ pe_port }}/engine-rest"
+ers_pe_username: "{{ pe_admin_user }}"
+ers_pe_task_assignee: "{{ pe_admin_user }}"
+
+ers_machweb_username: ers
+ers_machweb_database: MACH
+ers_machweb_login_tenant: "1"
+ers_machweb_branch: "1"
+ers_machweb_invoice_tenant: null                # null = all tenants
+ers_machweb_base_url: https://meinerp.example
+ers_machweb_doc_read_group: read-grp
+ers_machweb_doc_write_group: write-grp
+ers_machweb_doc_delete_group: delete-grp
+
+ers_bis_username: ers
+ers_bis_base_url: https://bis.example
+ers_bis_prod_mode: false
+
+ers_test_mode: true
+ers_test_receiver_mail: test@example.invalid
+ers_test_receiver_peppol_id: ""

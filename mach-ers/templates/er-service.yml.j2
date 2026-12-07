@@ -21,15 +21,8 @@ management:
 ers:
   outgoing-invoice-enabled: true
   ssl:
-    enabled: true
-{% if ers_keystore_src %}
-    # mTLS only
-    key-store: file:${catalina.base}/mach/ers/ers-keystore.p12
-    key-store-password: {{ vault_ers_keystore_password | to_json }}
-    key-password: {{ vault_ers_key_password | to_json }}
-{% endif %}
-    trust-store: file:${catalina.base}/mach/ers/ers-truststore.p12
-    trust-store-password: {{ vault_ers_truststore_password | to_json }}
+    # No own key-/truststore; HTTPS targets are verified against the JVM default truststore
+    enabled: false
   process-engine:
     username: {{ ers_pe_username | to_json }}
     password: {{ vault_ers_pe_password | to_json }}

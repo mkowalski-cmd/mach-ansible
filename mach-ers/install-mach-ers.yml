@@ -1,8 +1,161 @@
-# Installs Tomcat (MACH extension package) and MACH ERS 2.1.1 on RHEL 9.
-# Source: MACH_ERS-2.1.1-IBH.pdf
-# Usage: ansible-playbook -i inventory.ini install-mach-ers.yml --ask-vault-pass [--tags tomcat|ers]
+# Installs MACH Process Engine (CIB seven Run) and MACH ERS on Tomcat. RHEL 9, plain HTTP.
+# Sources: MACH_ERS-*-IBH.pdf, MACH-Process-Engine-*-IBH.pdf
+# Usage: ansible-playbook -i inventory.ini install-mach-ers.yml --ask-vault-pass [--tags pe|tomcat|ers]
 ---
-- name: Install MACH E-Rechnung Service
+- name: Locate source and user-provided files
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: always
+  tasks:
+    - name: Search files
+      ansible.builtin.find:
+        paths: "{{ item.path }}"
+        patterns: "{{ item.pattern }}"
+        recurse: true
+      loop: "{{ sources }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: found
+
+    - name: Assert expected number of matches
+      ansible.builtin.assert:
+        that: >-
+          item.matched == 1
+          or (item.item.multiple | default(false) and item.matched > 0)
+          or (item.item.optional | default(false) and item.matched == 0)
+        fail_msg: "{{ item.item.pattern }} in {{ item.item.path }}: {{ item.matched }} match(es)"
+        quiet: true
+      loop: "{{ found.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Store resolved paths
+      ansible.builtin.set_fact:
+        found_sources: "{{ found_sources | default({}) | combine({item.item.name: item.files | map(attribute='path') | list}) }}"
+      loop: "{{ found.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+- name: Common prerequisites
+  hosts: process_engine:mach_ers
+  become: true
+  tags: [pe, tomcat]
+  tasks:
+    - name: Install OS packages (JDK 21, de_DE locale, unzip)
+      ansible.builtin.dnf:
+        name: ["{{ java_package }}", glibc-langpack-de, unzip, tar]
+        state: present
+
+    - name: Set system locale
+      ansible.builtin.lineinfile:
+        path: /etc/locale.conf
+        regexp: '^LANG='
+        line: LANG=de_DE.UTF-8
+        create: true
+        mode: "0644"
+
+# --- PE IBH ch. 2-3 ---
+- name: Install MACH Process Engine
+  hosts: process_engine
+  become: true
+  tags: pe
+
+  handlers:
+    - name: Restart process engine
+      ansible.builtin.systemd_service:
+        name: "{{ pe_service_name }}"
+        state: restarted
+        daemon_reload: true
+
+  tasks:
+    - name: Create service account
+      ansible.builtin.user:
+        name: "{{ pe_user }}"
+        system: true
+        shell: /sbin/nologin
+        create_home: false
+
+    - name: Create installation directory
+      ansible.builtin.file:
+        path: "{{ pe_home }}"
+        state: directory
+        owner: "{{ pe_user }}"
+        group: "{{ pe_user }}"
+        mode: "0750"
+
+    - name: Unpack CIB seven Run
+      ansible.builtin.unarchive:
+        src: "{{ pe_archive }}"
+        dest: "{{ pe_home }}"
+        owner: "{{ pe_user }}"
+        group: "{{ pe_user }}"
+        creates: "{{ pe_home }}/start.sh"
+
+    - name: Ensure start scripts are executable
+      ansible.builtin.file:
+        path: "{{ pe_home }}/{{ item }}"
+        mode: "0750"
+      loop: [start.sh, shutdown.sh, internal/run.sh]
+
+    - name: Deploy JDBC driver
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ pe_home }}/configuration/userlib/"
+        owner: "{{ pe_user }}"
+        group: "{{ pe_user }}"
+        mode: "0640"
+      loop: "{{ jdbc_drivers }}"
+      notify: Restart process engine
+
+    # Normally created by a first manual start.sh run (PE IBH ch. 3.4)
+    - name: Create webclient JWT secret
+      ansible.builtin.copy:
+        content: "cibseven.webclient.authentication.jwtSecret={{ jwt_secret }}\n"
+        dest: "{{ pe_home }}/configuration/userlib/cibseven-webclient.properties"
+        owner: "{{ pe_user }}"
+        group: "{{ pe_user }}"
+        mode: "0600"
+        force: false
+      vars:
+        jwt_secret: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=155) }}"
+      no_log: true
+
+    # Contains plaintext passwords
+    - name: Deploy production.yml
+      ansible.builtin.template:
+        src: production.yml.j2
+        dest: "{{ pe_home }}/configuration/production.yml"
+        owner: root
+        group: "{{ pe_user }}"
+        mode: "0640"
+      diff: false
+      notify: Restart process engine
+
+    - name: Deploy systemd unit
+      ansible.builtin.template:
+        src: mach-process-engine.service.j2
+        dest: "/etc/systemd/system/{{ pe_service_name }}.service"
+        mode: "0644"
+      notify: Restart process engine
+
+    - name: Apply pending restarts
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start and enable process engine
+      ansible.builtin.systemd_service:
+        name: "{{ pe_service_name }}"
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Wait for process engine port
+      ansible.builtin.wait_for:
+        port: "{{ pe_port }}"
+        timeout: 300
+
+# --- ERS IBH ch. 3-4 (Tomcat), 7.5-8 (ERS) ---
+- name: Install Tomcat and MACH ERS
   hosts: mach_ers
   become: true
   vars:
@@ -14,25 +167,12 @@
       ansible.builtin.systemd_service:
         name: "{{ tomcat_service_name }}"
         state: restarted
+        daemon_reload: true
 
   tasks:
-    # --- Tomcat: IBH ch. 3-4 ---
     - name: Tomcat
       tags: tomcat
       block:
-        - name: Install OS packages (JDK 21, de_DE locale, unzip)
-          ansible.builtin.dnf:
-            name: ["{{ java_package }}", glibc-langpack-de, unzip, tar]
-            state: present
-
-        - name: Set system locale
-          ansible.builtin.lineinfile:
-            path: /etc/locale.conf
-            regexp: '^LANG='
-            line: LANG=de_DE.UTF-8
-            create: true
-            mode: "0644"
-
         - name: Create tomcat service account
           ansible.builtin.user:
             name: "{{ tomcat_user }}"
@@ -45,7 +185,7 @@
             path: "{{ item }}"
             state: directory
             mode: "0755"
-          loop: ["{{ catalina_home }}", "{{ catalina_base }}", "{{ extension_stage }}"]
+          loop: ["{{ catalina_home }}", "{{ catalina_base }}"]
 
         - name: Unpack Tomcat distribution to CATALINA_HOME
           ansible.builtin.unarchive:
@@ -60,24 +200,41 @@
             recurse: true
             mode: a+rX
 
-        - name: Unpack MACH extension package
-          ansible.builtin.unarchive:
-            src: "{{ mach_extension_archive }}"
-            dest: "{{ extension_stage }}"
-            creates: "{{ catalina_base }}/bin/setenv.sh"
+    # With MACH extension package (ERS IBH ch. 4.2.2-4.2.3)
+    - name: Tomcat with MACH extension
+      tags: tomcat
+      when: use_mach_extension | bool
+      block:
+        - name: Check for installed MACH extension
+          ansible.builtin.stat:
+            path: "{{ catalina_base }}/bin/setenv.sh"
+          register: setenv
 
         - name: Install MACH extension package as CATALINA_BASE
-          ansible.builtin.shell: |
-            cp -a {{ (extension_stage ~ '/mach_base/.') | quote }} {{ catalina_base | quote }}/
-            chmod +x {{ catalina_base | quote }}/bin/*.sh
-            chown -R {{ tomcat_user }}:{{ tomcat_user }} {{ catalina_base | quote }}
-          args:
-            creates: "{{ catalina_base }}/bin/setenv.sh"
+          when: not setenv.stat.exists
+          block:
+            - name: Create staging directory
+              ansible.builtin.file:
+                path: "{{ extension_stage }}"
+                state: directory
+                mode: "0700"
 
-        - name: Remove staging directory
-          ansible.builtin.file:
-            path: "{{ extension_stage }}"
-            state: absent
+            - name: Unpack MACH extension package
+              ansible.builtin.unarchive:
+                src: "{{ mach_extension_archive }}"
+                dest: "{{ extension_stage }}"
+
+            - name: Copy extension to CATALINA_BASE
+              ansible.builtin.shell: |
+                cp -a {{ (extension_stage ~ '/mach_base/.') | quote }} {{ catalina_base | quote }}/
+                chmod +x {{ catalina_base | quote }}/bin/*.sh
+                chown -R {{ tomcat_user }}:{{ tomcat_user }} {{ catalina_base | quote }}
+              changed_when: true
+
+            - name: Remove staging directory
+              ansible.builtin.file:
+                path: "{{ extension_stage }}"
+                state: absent
 
         - name: Create mach-tomcat.env from template
           ansible.builtin.copy:
@@ -102,27 +259,8 @@
               CATALINA_HOME: "{{ catalina_home }}"
               CATALINA_BASE: "{{ catalina_base }}"
               JAVA_HOME: "{{ java_home }}"
-              TOMCAT_PROTOCOL: "{{ tomcat_protocol }}"
+              TOMCAT_PROTOCOL: http
               TOMCAT_PORT: "{{ tomcat_port }}"
-              TOMCAT_KEYSTORE_FILE: "{{ catalina_base }}/conf/keystore.p12"
-              TOMCAT_KEY_ALIAS: "{{ tomcat_key_alias }}"
-          notify: Restart tomcat
-
-        - name: Set keystore password in mach-tomcat.env
-          ansible.builtin.lineinfile:
-            path: "{{ catalina_base }}/conf/mach-tomcat.env"
-            regexp: '^TOMCAT_KEYSTORE_PASSWORD\s*='
-            line: "TOMCAT_KEYSTORE_PASSWORD={{ vault_tomcat_keystore_password }}"
-          no_log: true
-          notify: Restart tomcat
-
-        - name: Deploy HTTPS connector keystore
-          ansible.builtin.copy:
-            src: "{{ tomcat_keystore_src }}"
-            dest: "{{ catalina_base }}/conf/keystore.p12"
-            owner: root
-            group: "{{ tomcat_user }}"
-            mode: "0640"
           notify: Restart tomcat
 
         # Requires systemd >= 240 (ch. 4.2.3)
@@ -132,7 +270,40 @@
             chdir: "{{ catalina_base }}/bin"
             creates: "/etc/systemd/system/{{ tomcat_service_name }}.service"
 
-    # --- MACH ERS: IBH ch. 7.5, 8 ---
+    # Without MACH extension: stock Tomcat config, no MACH hardening
+    - name: Tomcat without MACH extension
+      tags: tomcat
+      when: not use_mach_extension | bool
+      block:
+        - name: Create CATALINA_BASE from stock Tomcat config
+          ansible.builtin.shell: |
+            cp -a {{ (catalina_home ~ '/conf') | quote }} {{ catalina_base | quote }}/
+            mkdir -p {{ catalina_base | quote }}/{logs,temp,work,webapps}
+            chown -R {{ tomcat_user }}:{{ tomcat_user }} {{ catalina_base | quote }}
+          args:
+            creates: "{{ catalina_base }}/conf/server.xml"
+
+        - name: Configure HTTP connector port
+          ansible.builtin.replace:
+            path: "{{ catalina_base }}/conf/server.xml"
+            regexp: '<Connector port="\d+" protocol="HTTP/1.1"'
+            replace: '<Connector port="{{ tomcat_port }}" protocol="HTTP/1.1"'
+          notify: Restart tomcat
+
+        - name: Disable shutdown port
+          ansible.builtin.replace:
+            path: "{{ catalina_base }}/conf/server.xml"
+            regexp: '<Server port="-?\d+"'
+            replace: '<Server port="-1"'
+          notify: Restart tomcat
+
+        - name: Deploy systemd unit
+          ansible.builtin.template:
+            src: tomcat.service.j2
+            dest: "/etc/systemd/system/{{ tomcat_service_name }}.service"
+            mode: "0644"
+          notify: Restart tomcat
+
     - name: MACH ERS
       tags: ers
       block:
@@ -147,17 +318,20 @@
 
         - name: Deploy WAR, mappings and logging config
           ansible.builtin.copy:
-            src: "{{ ers_src_dir }}/mach/ers/{{ item }}"
-            dest: "{{ ers_dir }}/{{ item }}"
+            src: "{{ item }}"
+            dest: "{{ ers_dir }}/"
             owner: "{{ tomcat_user }}"
             group: "{{ tomcat_user }}"
             mode: "0640"
-          loop: ["{{ ers_war }}", er-service-mappings.yml, logback.xml]
+          loop:
+            - "{{ ers_war }}"
+            - "{{ ers_src_dir }}/er-service-mappings.yml"
+            - "{{ ers_src_dir }}/logback.xml"
           notify: Restart tomcat
 
         - name: Deploy context descriptor
           ansible.builtin.copy:
-            src: "{{ ers_src_dir }}/conf/Catalina/localhost/mach-ers.xml"
+            src: "{{ ers_context }}"
             dest: "{{ catalina_base }}/conf/Catalina/localhost/mach-ers.xml"
             owner: "{{ tomcat_user }}"
             group: "{{ tomcat_user }}"
@@ -175,25 +349,6 @@
           diff: false
           notify: Restart tomcat
 
-        - name: Deploy ERS truststore
-          ansible.builtin.copy:
-            src: "{{ ers_truststore_src }}"
-            dest: "{{ ers_dir }}/ers-truststore.p12"
-            owner: root
-            group: "{{ tomcat_user }}"
-            mode: "0640"
-          notify: Restart tomcat
-
-        - name: Deploy ERS client keystore (mTLS only)
-          ansible.builtin.copy:
-            src: "{{ ers_keystore_src }}"
-            dest: "{{ ers_dir }}/ers-keystore.p12"
-            owner: root
-            group: "{{ tomcat_user }}"
-            mode: "0640"
-          when: ers_keystore_src | length > 0
-          notify: Restart tomcat
-
     - name: Apply pending restarts
       ansible.builtin.meta: flush_handlers
       tags: [tomcat, ers]
@@ -208,20 +363,19 @@
     # 200 = UP; 503 = ERS runs but a connected system is unreachable (ch. 9.1)
     - name: Wait for ERS health check
       ansible.builtin.uri:
-        url: "{{ ers_health_url }}"
+        url: "http://localhost:{{ tomcat_port }}/mach-ers/actuator/health"
         url_username: "{{ ers_health_user }}"
         url_password: "{{ vault_ers_health_password }}"
         force_basic_auth: true
-        validate_certs: "{{ ers_health_validate_certs }}"
         status_code: [200, 503]
       register: health
       until: health.status in [200, 503]
       retries: 30
       delay: 10
-      tags: ers
+      tags: [tomcat, ers]
 
     - name: Fail if ERS is not UP
       ansible.builtin.fail:
         msg: "ERS health is DOWN: {{ health.json | default(health.msg) }}"
       when: health.status != 200
-      tags: ers
+      tags: [tomcat, ers]
