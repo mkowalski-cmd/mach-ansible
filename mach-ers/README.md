@@ -53,11 +53,29 @@ ansible-playbook -i inventory.ini install-mach-ers.yml --ask-vault-pass
 
 | Tag | Does |
 | --- | --- |
-| `pe` | JDK 21, locale, `machpe` user, CIB seven Run in `/opt/mach/process-engine/cibseven-bpm-run`, JDBC driver, `production.yml`, systemd service `mach-process-engine` |
-| `tomcat` | JDK 21, locale, `tomcat` user, Tomcat in `/opt/tomcat`, CATALINA_BASE `/opt/mach_base`, systemd service `mach-tomcat` |
+| `pe` | JDK 21, locale, `machpe` user, CIB seven Run in `pe_home`, JDBC driver, `production.yml`, systemd service `pe_service_name` |
+| `tomcat` | JDK 21, locale, `tomcat` user, Tomcat in `catalina_home`, CATALINA_BASE in `catalina_base`, systemd service `tomcat_service_name` |
 | `ers` | WAR, `mach-ers.xml`, `er-service.yml`, mappings, logback |
 
-File discovery always runs first and fails if a required file is missing or ambiguous.
+File discovery and settings validation always run first and fail if a required file is missing or ambiguous or a setting is invalid.
+
+### Directories and service names
+
+Set in `group_vars/all/vars.yml`:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `install_root` | `/opt/mach` | Common MACH root for the three directories below |
+| `pe_home` | `<install_root>/process-engine/cibseven-bpm-run` | Process Engine installation |
+| `catalina_home` | `<install_root>/tomcat` | Tomcat distribution (CATALINA_HOME) |
+| `catalina_base` | `<install_root>/mach_base` | Tomcat instance with ERS (CATALINA_BASE) |
+| `pe_service_name` | `mach-process-engine` | systemd service of the Process Engine |
+| `tomcat_service_name` | `mach-tomcat` | systemd service of Tomcat / ERS |
+
+Rules (checked before anything is installed): absolute paths without spaces, `..` or trailing `/`, not a top-level directory (e.g. `/opt`), `catalina_home` ≠ `catalina_base`; service names only letters, digits, `-`, `_`, `.`, and distinct.
+Override per run with `-e`, e.g. `-e install_root=/srv/mach -e tomcat_service_name=ers-tomcat`.
+
+Changing a value after installation installs to the new location/name; the old directory and service are not removed. Stop, disable and delete them manually.
 
 ### MACH extension package (optional)
 
@@ -67,7 +85,7 @@ File discovery always runs first and fails if a required file is missing or ambi
 | absent | Stock Tomcat `conf/` copied to CATALINA_BASE, HTTP port set, shutdown port disabled, own systemd unit (`templates/tomcat.service.j2`) |
 
 Without the extension the MACH hardening (ERS IBH ch. 5.3.7: hidden server info, no stack traces, `autoDeploy=false`, ...) is **not** applied. Use it for production.
-To switch later, remove CATALINA_BASE and the `mach-tomcat` unit, then re-run with `--tags tomcat,ers`.
+To switch later, remove CATALINA_BASE and the Tomcat unit file, then re-run with `--tags tomcat,ers`.
 
 ## Ports
 
@@ -78,6 +96,8 @@ To switch later, remove CATALINA_BASE and the `mach-tomcat` unit, then re-run wi
 
 ## Verification
 
+Examples use the default names and paths.
+
 The playbook waits for the PE port and then polls the ERS health check; it fails unless the status is `UP` (HTTP 200).
 HTTP 503 means ERS runs but a connected system (PE, meinERP, BIS) is unreachable or rejects the login.
 
@@ -86,7 +106,7 @@ systemctl status mach-process-engine mach-tomcat
 curl -u <user> http://localhost:8080/mach-ers/actuator/health
 ```
 
-Logs: `/opt/mach/process-engine/cibseven-bpm-run/logs/cibseven-run.log`, `/opt/mach_base/logs/er-service.log`, `journalctl -u <service>`.
+Logs: `/opt/mach/process-engine/cibseven-bpm-run/logs/cibseven-run.log`, `/opt/mach/mach_base/logs/er-service.log`, `journalctl -u <service>`.
 
 ## Notes
 

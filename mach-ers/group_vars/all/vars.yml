@@ -23,14 +23,21 @@ mach_extension_archive: "{{ mach_sources.mach_extension_archive | first | defaul
 use_mach_extension: "{{ mach_extension_archive | length > 0 }}"
 jdbc_drivers: "{{ mach_sources.jdbc_drivers }}"
 
+# --- Installation directories and service names ---
+# Absolute paths; service names: letters, digits, "-", "_", "." only.
+install_root: /opt/mach                         # common MACH root (PE IBH ch. 2.1.1.2)
+pe_home: "{{ install_root }}/process-engine/cibseven-bpm-run"
+catalina_home: "{{ install_root }}/tomcat"
+catalina_base: "{{ install_root }}/mach_base"
+pe_service_name: mach-process-engine
+tomcat_service_name: mach-tomcat
+
 # --- Common ---
 java_package: java-21-openjdk-headless
 java_home: /usr/lib/jvm/jre-21-openjdk
 
 # --- MACH Process Engine (PE IBH ch. 2-3) ---
 pe_user: machpe
-pe_home: /opt/mach/process-engine/cibseven-bpm-run
-pe_service_name: mach-process-engine
 pe_port: 8090                                   # differs from Tomcat when on the same host
 pe_host: "{{ groups['process_engine'][0] }}"
 pe_admin_user: ersadmin                         # technical user, no "-" allowed (ch. 2.7)
@@ -41,9 +48,6 @@ pe_secure_cookie: false                         # true only if clients reach the
 
 # --- Tomcat (ERS IBH ch. 3-5) ---
 tomcat_user: tomcat
-catalina_home: /opt/tomcat
-catalina_base: /opt/mach_base
-tomcat_service_name: mach-tomcat
 tomcat_port: 8080
 
 # --- MACH ERS (ERS IBH ch. 8) ---

@@ -8,6 +8,24 @@
   gather_facts: false
   tags: always
   tasks:
+    # Values end up in shell commands and systemd units
+    - name: Validate directories and service names
+      ansible.builtin.assert:
+        that:
+          - catalina_home != catalina_base
+          - pe_service_name != tomcat_service_name
+          - paths | select('match', '^/[A-Za-z0-9_./-]*[A-Za-z0-9_-]$') | list | length == paths | length
+          - paths | reject('match', '^/[^/]*$') | list | length == paths | length
+          - paths | select('search', '\.\.') | list | length == 0
+          - services | select('match', '^[A-Za-z0-9_.-]+$') | list | length == services | length
+        fail_msg: >-
+          Invalid setting. Paths must be absolute, below a top-level directory, without trailing "/" or special characters;
+          service names may contain letters, digits, "-", "_", "." and must differ.
+        quiet: true
+      vars:
+        paths: ["{{ pe_home }}", "{{ catalina_home }}", "{{ catalina_base }}"]
+        services: ["{{ pe_service_name }}", "{{ tomcat_service_name }}"]
+
     - name: Search files
       ansible.builtin.find:
         paths: "{{ item.path }}"
